@@ -1,0 +1,32 @@
+broadcast:
+  name: 群发家庭通知
+  description: 向当前所有 Companion App（notify.mobile_app_*）发送同一条通知，支持响应式返回结果
+  fields:
+    title:
+      description: 标题
+      required: true
+      example: ⚠️ 门锁电量低
+      selector:
+        text:
+    message:
+      description: 正文
+      required: true
+      example: 入户大门当前电量 15%
+      selector:
+        text:
+    data:
+      description: 透传的推送参数（channel/importance/tag/clickAction/image 等）
+      required: false
+      example: "channel: system"
+      selector:
+        object:
+    targets:
+      description: 只发给这些服务（可选，留空=全部；接受 notify.mobile_app_x / mobile_app_x / x）
+      required: false
+      selector:
+        object:
+    exclude:
+      description: 排除这些服务（可选；接受 notify.mobile_app_x / mobile_app_x / x）
+      required: false
+      selector:
+        object:
