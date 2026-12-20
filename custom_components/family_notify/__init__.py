@@ -10,25 +10,32 @@
     - sent 只包含真正成功完成调用的服务，failed 记录失败原因；
     - 支持 response，返回 {sent, targets, failed}。
     - “调用被接受”不等于“手机已送达”；本服务不伪造送达确认。
+    - 每次有目标的广播完成后触发 ``family_notify_broadcast_completed`` 事件，
+      notification_archive 消费该事件，不再逐个拦截 notify 服务调用。
 """
 from __future__ import annotations
 
 import asyncio
-import datetime
 import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.const import EVENT_SERVICE_REGISTERED, EVENT_SERVICE_REMOVED
+from homeassistant.core import (
+    Event,
+    HomeAssistant,
+    ServiceCall,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 DOMAIN = "family_notify"
 SERVICE_BROADCAST = "broadcast"
+BROADCAST_COMPLETED_EVENT = "family_notify_broadcast_completed"
 PREFIX = "mobile_app_"
 _LOGGER = logging.getLogger(__name__)
-_REFRESH = datetime.timedelta(minutes=5)
 _SEND_TIMEOUT = 20.0
 
 SERVICE_SCHEMA = vol.Schema(
@@ -144,7 +151,22 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                     "family_notify: 推送到 %s 失败：%s", target, error
                 )
 
-        _publish(hass)
+        # The archive consumes one explicit completion event per broadcast
+        # instead of intercepting every per-recipient notify.* service call.
+        # Only emit when there was at least one target so a no-op broadcast
+        # does not create an archive entry (matching the previous behavior).
+        if targets:
+            hass.bus.async_fire(
+                BROADCAST_COMPLETED_EVENT,
+                {
+                    "title": title,
+                    "message": message,
+                    "data": dict(extra),
+                    "targets": targets,
+                    "sent": sent,
+                    "failed": failed,
+                },
+            )
         _LOGGER.debug(
             "family_notify: 已发送 %d 个，失败 %d 个",
             len(sent),
@@ -156,6 +178,16 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             "failed": failed,
         }
 
+    @callback
+    def _is_notify_service_event(data: dict[str, Any]) -> bool:
+        return data.get("domain") == "notify" and str(
+            data.get("service") or ""
+        ).startswith(PREFIX)
+
+    @callback
+    def _on_notify_service_event(_event: Event) -> None:
+        _publish(hass)
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_BROADCAST,
@@ -164,12 +196,22 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    # Refresh membership only when the relevant service set changes.  The old
+    # implementation re-published every 5 minutes (288 recorder rows/day).
+    hass.bus.async_listen(
+        EVENT_SERVICE_REGISTERED,
+        _on_notify_service_event,
+        event_filter=_is_notify_service_event,
+    )
+    hass.bus.async_listen(
+        EVENT_SERVICE_REMOVED,
+        _on_notify_service_event,
+        event_filter=_is_notify_service_event,
+    )
+
     _publish(hass)
     hass.bus.async_listen_once(
         "homeassistant_started", lambda _ev: _publish(hass)
-    )
-    async_track_time_interval(
-        hass, lambda _now: _publish(hass), _REFRESH
     )
     _LOGGER.info("family_notify 就绪：自动发现 mobile_app 推送通道群发")
     return True
